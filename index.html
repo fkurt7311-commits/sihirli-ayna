@@ -1217,7 +1217,7 @@
         }
       }
 
-      // --- Safari-First Speech Recognition (Never Permanently Disabled + Full Result Scan) ---
+      // --- Safari-Safe Speech Recognition (Flushes Interim on End + Honest Listening State) ---
       const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
       let recognition = null;
       let restartTimer = null;
@@ -1227,8 +1227,10 @@
 
       function updateLiveButtonUI() {
         liveVoiceBtn.classList.remove('paused', 'dilara-live', 'live-pulse');
-        if (state.liveConversation) {
+        if (state.listening) {
           liveVoiceBtn.classList.add('live-pulse');
+          if (state.dilaraMode) liveVoiceBtn.classList.add('dilara-live');
+        } else if (state.liveConversation) {
           if (state.dilaraMode) liveVoiceBtn.classList.add('dilara-live');
         } else {
           liveVoiceBtn.classList.add('paused');
@@ -1245,6 +1247,19 @@
         }
         state.listening = false;
         spiritMist.classList.remove('listening');
+        updateLiveButtonUI();
+      }
+
+      function flushPendingTranscript() {
+        clearTimeout(interimDebounceTimer);
+        if (!handledCurrentUtterance && latestInterimText) {
+          handledCurrentUtterance = true;
+          const spoken = latestInterimText;
+          latestInterimText = '';
+          handleSpokenInput(spoken);
+          return true;
+        }
+        return false;
       }
 
       function startContinuousListening(fromUserGesture) {
@@ -1256,7 +1271,7 @@
           recognition.lang = 'tr-TR';
           recognition.interimResults = true;
           recognition.continuous = false;
-          recognition.maxAlternatives = 3;
+          recognition.maxAlternatives = 1;
           handledCurrentUtterance = false;
           latestInterimText = '';
 
@@ -1274,83 +1289,65 @@
             let fullTranscript = '';
             let hasFinal = false;
 
-            // Scan from index 0 (fixes iOS Safari resultIndex skipping!) & check all alternatives
             for (let i = 0; i < event.results.length; i++) {
               const res = event.results[i];
               if (res.isFinal) hasFinal = true;
-              const best = res[0] ? res[0].transcript : '';
-              fullTranscript += ' ' + best;
-              for (let a = 0; a < res.length; a++) {
-                const altText = res[a] ? res[a].transcript : '';
-                if (isDilaraInput(altText)) {
-                  fullTranscript = altText;
-                  break;
-                }
+              if (res[0] && res[0].transcript) {
+                fullTranscript += ' ' + res[0].transcript;
               }
             }
 
             const cleaned = fullTranscript.trim();
             if (!cleaned) return;
             state.lastInteractionAt = Date.now();
+            latestInterimText = cleaned;
 
-            // Instant priority check for Dilara / Dilara Arslan!
+            // Priority check for Dilara / Dilara Arslan
             if (isDilaraInput(cleaned)) {
               clearTimeout(interimDebounceTimer);
               if (hasFinal || /arslan|aslan/i.test(cleaned)) {
                 handledCurrentUtterance = true;
+                latestInterimText = '';
                 handleSpokenInput(cleaned);
               } else {
-                latestInterimText = cleaned;
-                interimDebounceTimer = setTimeout(() => {
-                  if (!handledCurrentUtterance && latestInterimText) {
-                    handledCurrentUtterance = true;
-                    const spoken = latestInterimText;
-                    latestInterimText = '';
-                    handleSpokenInput(spoken);
-                  }
-                }, 380);
+                interimDebounceTimer = setTimeout(flushPendingTranscript, 350);
               }
               return;
             }
 
             if (hasFinal) {
-              clearTimeout(interimDebounceTimer);
               handledCurrentUtterance = true;
+              latestInterimText = '';
+              clearTimeout(interimDebounceTimer);
               handleSpokenInput(cleaned);
               return;
             }
 
-            latestInterimText = cleaned;
             clearTimeout(interimDebounceTimer);
-            interimDebounceTimer = setTimeout(() => {
-              if (!handledCurrentUtterance && latestInterimText) {
-                handledCurrentUtterance = true;
-                const spoken = latestInterimText;
-                latestInterimText = '';
-                handleSpokenInput(spoken);
-              }
-            }, 720);
+            interimDebounceTimer = setTimeout(flushPendingTranscript, 720);
           };
 
           recognition.onerror = (e) => {
-            clearTimeout(interimDebounceTimer);
+            // Flush any heard words before ending!
+            flushPendingTranscript();
             state.listening = false;
             spiritMist.classList.remove('listening');
-            // On iOS Safari, automatic restart outside a tap may throw not-allowed/service-not-allowed;
-            // keep the mic button ready (do NOT permanently disable SpeechRecognition!)
+            updateLiveButtonUI();
             if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-              if (!fromUserGesture) {
-                // Keep liveConversation visual active so user can tap mic once to speak
-                return;
+              if (fromUserGesture) {
+                state.liveConversation = false;
+                updateLiveButtonUI();
               }
             }
           };
 
           recognition.onend = () => {
-            clearTimeout(interimDebounceTimer);
+            // CRITICAL iOS Safari fix: flush interim transcript if Safari ended without isFinal=true!
+            const flushed = flushPendingTranscript();
             state.listening = false;
             spiritMist.classList.remove('listening');
-            if (state.liveConversation && !state.speaking) {
+            updateLiveButtonUI();
+            if (!flushed && state.liveConversation && !state.speaking) {
               clearTimeout(restartTimer);
               restartTimer = setTimeout(() => {
                 if (state.liveConversation && !state.speaking) {
@@ -1363,6 +1360,7 @@
           recognition.start();
         } catch (err) {
           state.listening = false;
+          updateLiveButtonUI();
         }
       }
 
