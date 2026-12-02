@@ -1321,6 +1321,16 @@
         spiritMist.classList.remove('listening');
       }
 
+      let micPermissionRequested = false;
+      async function requestMicPermissionOnce() {
+        if (micPermissionRequested || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        micPermissionRequested = true;
+        try {
+          const tempAudio = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          tempAudio.getTracks().forEach(t => t.stop());
+        } catch (e) {}
+      }
+
       function startContinuousListening() {
         if (!state.liveConversation || state.speaking || state.listening) return;
         if (!SpeechRecognitionAPI) return;
@@ -2068,6 +2078,7 @@
         if (!state.cameraActive) {
           await startCamera(state.facingMode);
         }
+        await requestMicPermissionOnce();
       }
 
       // --- Event Listeners ---
@@ -2083,8 +2094,8 @@
           livingSpiritAura.classList.add('awake');
           updateLiveButtonUI();
           if (!state.cameraActive) startCamera(state.facingMode);
-          // Start SpeechRecognition synchronously inside tap so iOS Safari prompts for mic!
-          startContinuousListening();
+          // Request Safari mic permission & start SpeechRecognition
+          requestMicPermissionOnce().finally(() => startContinuousListening());
           return;
         }
         // If mirror is speaking, interrupt and start listening immediately on tap (iOS Safari gesture!)
@@ -2104,7 +2115,7 @@
         } else {
           state.liveConversation = true;
           updateLiveButtonUI();
-          startContinuousListening();
+          requestMicPermissionOnce().finally(() => startContinuousListening());
         }
       });
 
