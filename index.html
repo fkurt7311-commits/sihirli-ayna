@@ -907,8 +907,6 @@
     </button>
 
     <button id="complimentIconBtn" type="button" class="dock-side-btn" aria-label="İltifat Et" title="İltifat Et">👑</button>
-
-    <button id="resetFlowerBtn" type="button" class="dock-side-btn dock-pink-btn" aria-label="Dilara Çiçek Efekti" title="Dilara Çiçek &amp; Taç Efekti">🌼</button>
   </footer>
 
   <!-- Dedicated Pre-Recorded Studio Turkish Female Voice Player -->
@@ -949,7 +947,6 @@
       const liveVoiceBtn = document.getElementById('liveVoiceBtn');
       const askNameIconBtn = document.getElementById('askNameIconBtn');
       const complimentIconBtn = document.getElementById('complimentIconBtn');
-      const resetFlowerBtn = document.getElementById('resetFlowerBtn');
 
       const ambientCanvas = document.getElementById('ambientCanvas');
       const ambientCtx = ambientCanvas.getContext('2d');
@@ -1343,6 +1340,7 @@
               latestInterimText = interimText.trim();
               state.lastInteractionAt = Date.now();
               clearTimeout(interimDebounceTimer);
+              const waitMs = isDilaraInput(latestInterimText) ? 450 : 700;
               interimDebounceTimer = setTimeout(() => {
                 if (!handledCurrentUtterance && latestInterimText) {
                   handledCurrentUtterance = true;
@@ -1350,7 +1348,7 @@
                   latestInterimText = '';
                   handleSpokenInput(spoken);
                 }
-              }, 700);
+              }, waitMs);
             }
           };
 
@@ -1763,7 +1761,7 @@
           .replace(/[.,!?;:'"()\-_]/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
-        return /(^|\s)dilara[a-zçğıöşü]*(\s+(arslan|aslan))?(\s|$)/.test(clean);
+        return /(^|\s)(dilara|dilare|delara)[a-zçğıöşü]*(\s+(arslan|aslan))?(\s|$)/.test(clean);
       }
 
       function activateDilaraMode(fullNameMentioned) {
@@ -2096,7 +2094,6 @@
 
         // Play audio synchronously inside user gesture so iOS Safari unlocks playback
         prewarmCoreVoices();
-        spawnMirrorPetals(22);
         playChime('wake');
         playFemaleVoice('v_wake');
 
@@ -2184,25 +2181,6 @@
           playFemaleVoice('v_dilara_chat');
         } else {
           playFemaleVoice(pickNextComplimentKey());
-        }
-      });
-
-      resetFlowerBtn.addEventListener('click', () => {
-        ensureAudioCtx();
-        prewarmCoreVoices();
-        if (!state.awake) {
-          state.awake = true;
-          state.liveConversation = true;
-          wakeOverlay.classList.add('hidden-wake');
-          livingSpiritAura.classList.add('awake');
-          updateLiveButtonUI();
-          if (!state.cameraActive) startCamera(state.facingMode);
-        }
-        if (state.dilaraMode) {
-          deactivateDilaraMode();
-          playFemaleVoice('v_warm_reply');
-        } else {
-          activateDilaraMode(false);
         }
       });
 
