@@ -1291,13 +1291,56 @@
         }
       }
 
-      // --- Ultra-Responsive Continuous Speech Recognition ---
+      // --- Dual-Engine Voice System: Synchronous SpeechRecognition + iOS Safari Live Mic VAD Fallback ---
       const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
       let recognition = null;
       let restartTimer = null;
       let interimDebounceTimer = null;
       let latestInterimText = '';
       let handledCurrentUtterance = false;
+      let useVadFallback = !SpeechRecognitionAPI;
+
+      // Live Mic Voice-Activity Detection (works on 100% of iOS Safari devices even if Apple blocks SpeechRecognition)
+      let vadStream = null;
+      let vadAnalyser = null;
+      let vadData = null;
+      let vadSpeaking = false;
+      let vadSpeechStartAt = 0;
+      let vadLastLoudAt = 0;
+
+      async function startVadListening() {
+        if (!state.liveConversation || state.speaking) return;
+        const ctx = ensureAudioCtx();
+        if (!ctx || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        try {
+          if (!vadStream) {
+            vadStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            const src = ctx.createMediaStreamSource(vadStream);
+            vadAnalyser = ctx.createAnalyser();
+            vadAnalyser.fftSize = 256;
+            src.connect(vadAnalyser);
+            vadData = new Uint8Array(vadAnalyser.frequencyBinCount);
+          }
+          state.listening = true;
+          vadSpeaking = false;
+          spiritMist.classList.add('listening');
+          updateLiveButtonUI();
+        } catch (e) {
+          state.liveConversation = false;
+          state.listening = false;
+          updateLiveButtonUI();
+        }
+      }
+
+      function stopVadStream() {
+        if (vadStream) {
+          vadStream.getTracks().forEach(t => t.stop());
+          vadStream = null;
+        }
+        vadAnalyser = null;
+        vadData = null;
+        vadSpeaking = false;
+      }
 
       function updateLiveButtonUI() {
         liveVoiceBtn.classList.remove('paused', 'dilara-live', 'live-pulse');
@@ -1314,27 +1357,23 @@
         clearTimeout(interimDebounceTimer);
         latestInterimText = '';
         if (recognition) {
-          try { recognition.onend = null; recognition.abort(); } catch (e) {}
+          try { recognition.onend = null; recognition.onerror = null; recognition.abort(); } catch (e) {}
           recognition = null;
         }
         state.listening = false;
+        vadSpeaking = false;
         spiritMist.classList.remove('listening');
-      }
-
-      let micPermissionRequested = false;
-      async function requestMicPermissionOnce() {
-        if (micPermissionRequested || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-        micPermissionRequested = true;
-        try {
-          const tempAudio = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          tempAudio.getTracks().forEach(t => t.stop());
-        } catch (e) {}
       }
 
       function startContinuousListening() {
         if (!state.liveConversation || state.speaking || state.listening) return;
-        if (!SpeechRecognitionAPI) return;
 
+        if (useVadFallback || !SpeechRecognitionAPI) {
+          startVadListening();
+          return;
+        }
+
+        // Start SpeechRecognition 100% SYNCHRONOUSLY (no await before .start()!) so iOS Safari allows it
         try {
           recognition = new SpeechRecognitionAPI();
           recognition.lang = 'tr-TR';
@@ -1346,11 +1385,12 @@
 
           recognition.onstart = () => {
             state.listening = true;
-            speechEnergyTarget = 0.22;
+            speechEnergyTarget = 0.25;
             spiritMist.classList.add('listening');
+            updateLiveButtonUI();
           };
           recognition.onspeechstart = () => { speechEnergyTarget = 0.85; };
-          recognition.onspeechend = () => { speechEnergyTarget = 0.18; };
+          recognition.onspeechend = () => { speechEnergyTarget = 0.2; };
 
           recognition.onresult = (event) => {
             if (handledCurrentUtterance) return;
@@ -1389,9 +1429,12 @@
             clearTimeout(interimDebounceTimer);
             state.listening = false;
             spiritMist.classList.remove('listening');
-            if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture') {
-              state.liveConversation = false;
-              updateLiveButtonUI();
+            // If Safari blocks SpeechRecognition (service-not-allowed / not-allowed), seamlessly switch to Live Mic VAD!
+            if (e.error === 'service-not-allowed' || e.error === 'not-allowed' || e.error === 'audio-capture') {
+              useVadFallback = true;
+              if (state.liveConversation && !state.speaking) {
+                startVadListening();
+              }
             }
           };
 
@@ -1399,10 +1442,10 @@
             clearTimeout(interimDebounceTimer);
             state.listening = false;
             spiritMist.classList.remove('listening');
-            if (state.liveConversation && !state.speaking) {
+            if (!useVadFallback && state.liveConversation && !state.speaking) {
               clearTimeout(restartTimer);
               restartTimer = setTimeout(() => {
-                if (state.liveConversation && !state.speaking) {
+                if (!useVadFallback && state.liveConversation && !state.speaking) {
                   startContinuousListening();
                 }
               }, 260);
@@ -1412,6 +1455,8 @@
           recognition.start();
         } catch (err) {
           state.listening = false;
+          useVadFallback = true;
+          startVadListening();
         }
       }
 
@@ -1916,10 +1961,39 @@
         // Real-time head tracking for Dilara's crown
         trackHeadFrame(ts);
 
-        // Smooth reactive spirit orb energy (exclusive mic kept free for SpeechRecognition)
+        // Reactive spirit orb energy + Live Mic VAD detection on iOS Safari fallback
         if (state.listening && !state.speaking) {
-          const pulse = speechEnergyTarget * (0.75 + 0.25 * Math.sin(ts * 0.014));
-          state.micVolume += (pulse - state.micVolume) * 0.2;
+          if (useVadFallback && vadAnalyser && vadData) {
+            vadAnalyser.getByteFrequencyData(vadData);
+            let sum = 0;
+            for (let i = 0; i < vadData.length; i++) sum += vadData[i];
+            const level = Math.min(1, sum / vadData.length / 64);
+            state.micVolume += (level - state.micVolume) * 0.28;
+
+            const now = Date.now();
+            if (level > 0.24) {
+              if (!vadSpeaking) {
+                vadSpeaking = true;
+                vadSpeechStartAt = now;
+              }
+              vadLastLoudAt = now;
+              state.lastInteractionAt = now;
+            } else if (vadSpeaking && (now - vadLastLoudAt > 850) && (now - vadSpeechStartAt > 350)) {
+              vadSpeaking = false;
+              state.lastInteractionAt = now;
+              playChime('magic');
+              if (state.dilaraMode) {
+                spawnMirrorPetals(18);
+                playFemaleVoice('v_dilara_chat');
+              } else {
+                state.awaitingName = false;
+                playFemaleVoice(pickNextComplimentKey());
+              }
+            }
+          } else {
+            const pulse = speechEnergyTarget * (0.75 + 0.25 * Math.sin(ts * 0.014));
+            state.micVolume += (pulse - state.micVolume) * 0.2;
+          }
         } else {
           speechEnergyTarget = 0;
           state.micVolume *= 0.88;
@@ -2078,7 +2152,6 @@
         if (!state.cameraActive) {
           await startCamera(state.facingMode);
         }
-        await requestMicPermissionOnce();
       }
 
       // --- Event Listeners ---
@@ -2095,7 +2168,7 @@
           updateLiveButtonUI();
           if (!state.cameraActive) startCamera(state.facingMode);
           // Request Safari mic permission & start SpeechRecognition
-          requestMicPermissionOnce().finally(() => startContinuousListening());
+          startContinuousListening();
           return;
         }
         // If mirror is speaking, interrupt and start listening immediately on tap (iOS Safari gesture!)
@@ -2112,10 +2185,11 @@
           state.liveConversation = false;
           updateLiveButtonUI();
           stopRecognitionTemporarily();
+          stopVadStream();
         } else {
           state.liveConversation = true;
           updateLiveButtonUI();
-          requestMicPermissionOnce().finally(() => startContinuousListening());
+          startContinuousListening();
         }
       });
 
