@@ -980,7 +980,7 @@
 
     <button id="complimentIconBtn" type="button" class="dock-side-btn" aria-label="İltifat Et" title="İltifat Et">👑</button>
 
-    <button id="resetFlowerBtn" type="button" class="dock-side-btn dock-pink-btn hidden" aria-label="Çiçekleri Kapat" title="Çiçekleri Kapat">🌸</button>
+    <button id="resetFlowerBtn" type="button" class="dock-side-btn dock-pink-btn" aria-label="Dilara Çiçek Efekti" title="Dilara Çiçek &amp; Taç Efekti">🌸</button>
   </footer>
 
   <!-- Dedicated Pre-Recorded Studio Turkish Female Voice Player -->
@@ -1078,6 +1078,7 @@
       let audioCtx = null;
       let speechEnergyTarget = 0;
 
+      let audioUnlocked = false;
       function ensureAudioCtx() {
         try {
           if (!audioCtx) {
@@ -1086,6 +1087,14 @@
           }
           if (audioCtx && audioCtx.state === 'suspended') {
             audioCtx.resume();
+          }
+          if (audioCtx && !audioUnlocked) {
+            const silentBuf = audioCtx.createBuffer(1, 1, 22050);
+            const src = audioCtx.createBufferSource();
+            src.buffer = silentBuf;
+            src.connect(audioCtx.destination);
+            src.start(0);
+            audioUnlocked = true;
           }
           return audioCtx;
         } catch (e) {
@@ -1161,7 +1170,7 @@
       }
 
       function prewarmCoreVoices() {
-        ['v_wake', 'v_dilara', 'v_dilara_arslan', 'v_comp_1', 'v_ask_name'].forEach(k => {
+        Object.keys(VOICE_CLIPS).forEach(k => {
           getDecodedClip(k);
         });
       }
@@ -1196,7 +1205,7 @@
         }
       }
 
-      async function playFemaleVoice(clipKey) {
+      function playFemaleVoice(clipKey) {
         const key = VOICE_CLIPS[clipKey] ? clipKey : 'v_comp_1';
         playSessionId += 1;
         const mySession = playSessionId;
@@ -1215,7 +1224,7 @@
               if (mySession === playSessionId && state.liveConversation && !state.speaking) {
                 startContinuousListening();
               }
-            }, 160);
+            }, 180);
           }
         };
 
@@ -1228,37 +1237,55 @@
 
         setSpeakingUI(true);
 
-        // Primary: Web Audio API (never blocked on iOS Safari after first tap!)
+        // If already decoded in Web Audio API, play immediately with zero iOS autoplay restriction
         const ctx = ensureAudioCtx();
-        if (ctx) {
-          const buf = await getDecodedClip(key);
-          if (mySession !== playSessionId) return;
-          if (buf) {
-            try {
-              if (ctx.state === 'suspended') await ctx.resume();
-              const source = ctx.createBufferSource();
-              source.buffer = buf;
-              source.connect(ctx.destination);
-              activeBufferSource = source;
-              source.onended = finishOnce;
-              clearTimeout(speakSafetyTimer);
-              speakSafetyTimer = setTimeout(finishOnce, Math.ceil(buf.duration * 1000) + 1500);
-              source.start(0);
-              return;
-            } catch (e) {}
-          }
+        const cachedBuf = decodedAudioCache[key];
+        if (ctx && cachedBuf) {
+          try {
+            if (ctx.state === 'suspended') ctx.resume();
+            const source = ctx.createBufferSource();
+            source.buffer = cachedBuf;
+            source.connect(ctx.destination);
+            activeBufferSource = source;
+            source.onended = finishOnce;
+            clearTimeout(speakSafetyTimer);
+            speakSafetyTimer = setTimeout(finishOnce, Math.ceil(cachedBuf.duration * 1000) + 1500);
+            source.start(0);
+            return;
+          } catch (e) {}
         }
 
-        // Fallback: HTMLAudioElement
+        // Otherwise play SYNCHRONOUSLY via <audio> (critical for iOS Safari user gesture!) and decode in background
+        getDecodedClip(key);
         try {
-          mirrorAudio.currentTime = 0;
           mirrorAudio.src = VOICE_CLIPS[key];
+          mirrorAudio.currentTime = 0;
           mirrorAudio.onended = finishOnce;
           mirrorAudio.onerror = finishOnce;
           clearTimeout(speakSafetyTimer);
           speakSafetyTimer = setTimeout(finishOnce, 16000);
           const p = mirrorAudio.play();
-          if (p && typeof p.catch === 'function') p.catch(() => finishOnce());
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => {
+              // If HTMLAudio blocked outside gesture, decode and play via unlocked Web Audio API
+              getDecodedClip(key).then((buf) => {
+                if (mySession !== playSessionId) return;
+                const c = ensureAudioCtx();
+                if (c && buf) {
+                  try {
+                    const source = c.createBufferSource();
+                    source.buffer = buf;
+                    source.connect(c.destination);
+                    activeBufferSource = source;
+                    source.onended = finishOnce;
+                    source.start(0);
+                    return;
+                  } catch (err) {}
+                }
+                finishOnce();
+              });
+            });
+          }
         } catch (e) {
           finishOnce();
         }
@@ -1744,7 +1771,6 @@
         document.body.classList.add('dilara-mode');
         hairClipOverlay.classList.add('visible');
         clipControls.classList.remove('hidden');
-        resetFlowerBtn.classList.remove('hidden');
         applyClipTransform();
         updateLiveButtonUI();
         initFaceLandmarker();
@@ -1769,7 +1795,6 @@
         document.body.classList.remove('dilara-mode', 'dilara-ornaments');
         hairClipOverlay.classList.remove('visible');
         clipControls.classList.add('hidden');
-        resetFlowerBtn.classList.add('hidden');
         applyClipTransform();
         updateLiveButtonUI();
       }
@@ -2036,6 +2061,7 @@
 
         // Play audio synchronously inside user gesture so iOS Safari unlocks playback
         prewarmCoreVoices();
+        spawnMirrorPetals(22);
         playChime('wake');
         playFemaleVoice('v_wake');
 
@@ -2048,17 +2074,37 @@
       wakeMirrorBtn.addEventListener('click', awakenMirror);
 
       liveVoiceBtn.addEventListener('click', () => {
-        if (!state.awake) { awakenMirror(); return; }
         ensureAudioCtx();
-        state.liveConversation = !state.liveConversation;
-        updateLiveButtonUI();
-        if (state.liveConversation) {
-          playChime('magic');
+        prewarmCoreVoices();
+        if (!state.awake) {
+          state.awake = true;
+          state.liveConversation = true;
+          wakeOverlay.classList.add('hidden-wake');
+          livingSpiritAura.classList.add('awake');
+          updateLiveButtonUI();
+          if (!state.cameraActive) startCamera(state.facingMode);
+          // Start SpeechRecognition synchronously inside tap so iOS Safari prompts for mic!
           startContinuousListening();
-        } else {
-          stopRecognitionTemporarily();
+          return;
+        }
+        // If mirror is speaking, interrupt and start listening immediately on tap (iOS Safari gesture!)
+        if (state.speaking) {
+          playSessionId += 1;
           stopCurrentVoice();
           setSpeakingUI(false);
+          state.liveConversation = true;
+          updateLiveButtonUI();
+          startContinuousListening();
+          return;
+        }
+        if (state.listening) {
+          state.liveConversation = false;
+          updateLiveButtonUI();
+          stopRecognitionTemporarily();
+        } else {
+          state.liveConversation = true;
+          updateLiveButtonUI();
+          startContinuousListening();
         }
       });
 
@@ -2106,8 +2152,22 @@
       });
 
       resetFlowerBtn.addEventListener('click', () => {
-        deactivateDilaraMode();
-        playFemaleVoice('v_warm_reply');
+        ensureAudioCtx();
+        prewarmCoreVoices();
+        if (!state.awake) {
+          state.awake = true;
+          state.liveConversation = true;
+          wakeOverlay.classList.add('hidden-wake');
+          livingSpiritAura.classList.add('awake');
+          updateLiveButtonUI();
+          if (!state.cameraActive) startCamera(state.facingMode);
+        }
+        if (state.dilaraMode) {
+          deactivateDilaraMode();
+          playFemaleVoice('v_warm_reply');
+        } else {
+          activateDilaraMode(false);
+        }
       });
 
       window.addEventListener('resize', resizeCanvases);
